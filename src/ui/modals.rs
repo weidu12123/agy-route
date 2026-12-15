@@ -149,11 +149,13 @@ pub fn render_account_manage_modal(
                 .map(|c| format!("[{c}] "))
                 .unwrap_or_default();
             let ip = p.last_egress_ip.as_deref().unwrap_or("待实测");
-            let bind_cnt = ws.proxy_bind_count(&p.id);
-            let bind_tag = if bind_cnt == 0 {
+            let st = ws.proxy_bind_stats(&p.id);
+            let bind_tag = if st.total == 0 {
                 "空闲".to_string()
+            } else if st.active == st.total {
+                format!("在用 {} 号", st.active)
             } else {
-                format!("已绑 {bind_cnt} 号")
+                format!("在用 {} / 共 {} 号", st.active, st.total)
             };
             proxy_choices = proxy_choices.child(
                 h_flex()
@@ -242,10 +244,9 @@ pub fn render_account_manage_modal(
         .proxy_for(acc.bound_proxy_id.as_deref())
         .is_some_and(|p| p.enabled && p.hk_redirected != Some(true));
     let is_banned_acc = acc.quota.as_ref().is_some_and(|q| q.is_banned());
-    let is_validation_acc = acc
-        .quota
-        .as_ref()
-        .is_some_and(|q| q.validation_required || q.short_issue_badge() == Some("需验证"));
+    let is_validation_acc = acc.quota.as_ref().is_some_and(|q| q.is_validation_required());
+    let is_location_acc = acc.quota.as_ref().is_some_and(|q| q.is_location_restricted());
+    let is_starred_acc = acc.starred;
     let profile_dir_opt = acc
         .browser_profile_dir
         .as_deref()
@@ -272,11 +273,17 @@ pub fn render_account_manage_modal(
         .unwrap_or(false);
     let aid_open_browser = acc.id.clone();
     let aid_verify_browser = acc.id.clone();
+    let aid_region_browser = acc.id.clone();
     let aid_appeal_browser = acc.id.clone();
+    let aid_star_modal = acc.id.clone();
+    let aid_export_modal = acc.id.clone();
     let aid_unbind_profile = acc.id.clone();
     let this_open_browser = this.clone();
     let this_verify_browser = this.clone();
+    let this_region_browser = this.clone();
     let this_appeal_browser = this.clone();
+    let this_star_modal = this.clone();
+    let this_export_modal = this.clone();
     let this_unbind_profile = this.clone();
 
     modal_backdrop(
@@ -320,6 +327,86 @@ pub fn render_account_manage_modal(
                         h_flex()
                             .items_center()
                             .gap(px(8.))
+                            .child(
+                                h_flex()
+                                    .id("drawer-export-cred")
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .bg(palette.card_solid_bg)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(palette.subtle_bg))
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text_secondary)
+                                    .on_click(move |_, _, cx| {
+                                        let a = aid_export_modal.clone();
+                                        let _ = this_export_modal.update(cx, |w, cx| {
+                                            w.open_export_single_modal(a, cx);
+                                        });
+                                    })
+                                    .child(lucide_icon(
+                                        CatalogIcon::Download,
+                                        12.,
+                                        palette.text_secondary,
+                                    ))
+                                    .child("导出"),
+                            )
+                            .child(
+                                h_flex()
+                                    .id("drawer-toggle-star")
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(if is_starred_acc {
+                                        palette.status_warn.opacity(0.55)
+                                    } else {
+                                        palette.border
+                                    })
+                                    .bg(if is_starred_acc {
+                                        palette.warn_tint
+                                    } else {
+                                        palette.card_solid_bg
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| {
+                                        s.bg(if is_starred_acc {
+                                            palette.warn_tint
+                                        } else {
+                                            palette.subtle_bg
+                                        })
+                                    })
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if is_starred_acc {
+                                        palette.status_warn
+                                    } else {
+                                        palette.text_secondary
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        let a = aid_star_modal.clone();
+                                        let _ = this_star_modal.update(cx, |w, cx| {
+                                            w.toggle_account_starred(a, cx);
+                                        });
+                                    })
+                                    .child(lucide_icon(
+                                        CatalogIcon::Star,
+                                        12.,
+                                        if is_starred_acc {
+                                            palette.status_warn
+                                        } else {
+                                            palette.text_secondary
+                                        },
+                                    ))
+                                    .child(if is_starred_acc { "已收藏" } else { "收藏" }),
+                            )
                             .child(
                                 h_flex()
                                     .id("drawer-toggle-disable")
@@ -641,6 +728,8 @@ pub fn render_account_manage_modal(
             let this_cv = this_copy_val.clone();
             let this_vb = this_verify_browser.clone();
             let aid_vb = aid_verify_browser.clone();
+            let this_rb = this_region_browser.clone();
+            let aid_rb = aid_region_browser.clone();
             let this_ab = this_appeal_browser.clone();
             let aid_ab = aid_appeal_browser.clone();
             el.child(
@@ -715,6 +804,39 @@ pub fn render_account_manage_modal(
                                 })
                                 .child(lucide_icon(CatalogIcon::Globe, 12., palette.primary_fg))
                                 .child("一键过验证（刷最新链接并打开）"),
+                        )
+                    })
+                    .when(is_location_acc && has_valid_proxy, |box_el| {
+                        box_el.child(
+                            h_flex()
+                                .id("drawer-region-in-browser")
+                                .w_full()
+                                .py(px(6.5))
+                                .px(px(8.))
+                                .gap(px(5.))
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(palette.status_warn.opacity(0.55))
+                                .bg(palette.card_solid_bg)
+                                .hover(|s| s.bg(palette.warn_tint))
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.status_warn)
+                                .on_click(move |_, _, cx| {
+                                    let a = aid_rb.clone();
+                                    let _ = this_rb.update(cx, |w, cx| {
+                                        w.trigger_change_region_in_browser(a, cx);
+                                    });
+                                })
+                                .child(lucide_icon(
+                                    CatalogIcon::ExternalLink,
+                                    12.,
+                                    palette.status_warn,
+                                ))
+                                .child("一键去改区（Google 地区关联表单）"),
                         )
                     })
                     .when(is_banned_acc && has_valid_proxy, |box_el| {
@@ -1410,11 +1532,13 @@ pub fn render_oauth_modal(
             let pid = p.id.clone();
             let this_sel = this.clone();
             let up = ws.is_bridge_listening(&p.id);
-            let bind_cnt = ws.proxy_bind_count(&p.id);
-            let bind_tag = if bind_cnt == 0 {
+            let st = ws.proxy_bind_stats(&p.id);
+            let bind_tag = if st.total == 0 {
                 "空闲".to_string()
+            } else if st.active == st.total {
+                format!("在用 {} 号", st.active)
             } else {
-                format!("已绑 {bind_cnt} 号")
+                format!("在用 {} / 共 {} 号", st.active, st.total)
             };
             let cc = p
                 .country_code
@@ -2318,9 +2442,13 @@ pub fn render_proxy_modal(
     let this_mode_managed = this.clone();
     let this_mode_ext = this.clone();
     let this_q_reg = this.clone();
+    let this_clip_batch = this.clone();
+    let this_clip_smart = this.clone();
+    let this_scheme_socks = this.clone();
+    let this_scheme_http = this.clone();
 
     let title = if m.batch_mode {
-        "批量导入桥接台账 (registry.json / relays.json / 文本)"
+        "批量导入代理节点 (文本 / v2ray 链接 / JSON)"
     } else if m.editing_id.is_some() {
         "编辑桥接出口节点"
     } else {
@@ -2335,16 +2463,41 @@ pub fn render_proxy_modal(
                 div()
                     .text_size(px(12.))
                     .text_color(palette.text_muted)
-                    .child("支持自动识别 JSON 节点列表、relays.json 数组或纯文本代理列表（每行一条 socks5:// / http://）。"),
+                    .child("每行一条，支持 v2ray Base64（socks://b64@host:port#名）、socks5:// / http://、host:port:user:pass，或粘贴 registry.json / relays.json 路径。"),
             )
-            .when(!reg_path.trim().is_empty(), |el| {
-                el.child(
-                    h_flex()
-                        .gap(px(6.))
-                        .child(
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .flex_wrap()
+                    .child(
+                        h_flex()
+                            .id("px-batch-paste-clip")
+                            .items_center()
+                            .gap(px(4.))
+                            .px(px(8.5))
+                            .py(px(3.5))
+                            .rounded_full()
+                            .bg(palette.subtle_bg)
+                            .border_1()
+                            .border_color(palette.border)
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(palette.border_strong))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.text_primary)
+                            .on_click(move |_, window, cx| {
+                                let _ = this_clip_batch.update(cx, |w, cx| {
+                                    w.paste_smart_proxy_from_clipboard(window, cx);
+                                });
+                            })
+                            .child(lucide_icon(CatalogIcon::Sparkles, 11., palette.accent_indigo))
+                            .child("从剪贴板粘贴"),
+                    )
+                    .when(!reg_path.trim().is_empty(), |el| {
+                        el.child(
                             div()
                                 .id("px-quick-reg")
-                                .px(px(8.))
+                                .px(px(8.5))
                                 .py(px(3.5))
                                 .rounded_full()
                                 .bg(palette.indigo_tint)
@@ -2358,11 +2511,13 @@ pub fn render_proxy_modal(
                                     });
                                 })
                                 .child("填入已配置的节点台账路径"),
-                        ),
-                )
-            })
+                        )
+                    }),
+            )
             .child(Input::new(&m.batch_text));
     } else {
+        use crate::bridge::upstream::UpstreamScheme;
+        let is_socks5 = m.scheme == UpstreamScheme::Socks5;
         body = body
             // 桥接模式选择（双模切换）
             .child(
@@ -2466,31 +2621,260 @@ pub fn render_proxy_modal(
                             ),
                     ),
             )
-            .child(field_row("节点名称", Input::new(&m.name), palette))
-            .child(if m.bridge_mode == BridgeMode::Managed {
+            // 智能识别粘贴区（托管模式）
+            .when(m.bridge_mode == BridgeMode::Managed, |el| {
+                el.child(
+                    v_flex()
+                        .w_full()
+                        .p(px(10.))
+                        .gap(px(6.))
+                        .rounded_xl()
+                        .bg(palette.muted_surface_bg)
+                        .border_1()
+                        .border_color(palette.border)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .child(lucide_icon(
+                                            CatalogIcon::Sparkles,
+                                            12.5,
+                                            palette.accent_indigo,
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(palette.text_primary)
+                                                .child("智能识别"),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .id("pm-smart-paste-btn")
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .px(px(8.))
+                                        .py(px(3.))
+                                        .rounded_md()
+                                        .bg(palette.card_solid_bg)
+                                        .border_1()
+                                        .border_color(palette.border)
+                                        .cursor_pointer()
+                                        .hover(|s| s.border_color(palette.border_strong).bg(palette.subtle_bg))
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette.text_primary)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = this_clip_smart.update(cx, |w, cx| {
+                                                w.paste_smart_proxy_from_clipboard(window, cx);
+                                            });
+                                        })
+                                        .child(lucide_icon(
+                                            CatalogIcon::Copy,
+                                            11.,
+                                            palette.text_secondary,
+                                        ))
+                                        .child("剪贴板识别"),
+                                ),
+                        )
+                        .child(Input::new(&m.smart_input))
+                        .when_some(m.smart_hint.clone(), |box_el, (ok, msg)| {
+                            box_el.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(if ok {
+                                        palette.status_ok
+                                    } else {
+                                        palette.status_warn
+                                    })
+                                    .truncate()
+                                    .child(msg),
+                            )
+                        }),
+                )
+            })
+            // 协议 + 主机 + 端口 + 用户名 + 密码（拆填表单）
+            .when(m.bridge_mode == BridgeMode::Managed, |el| {
+                el.child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(8.))
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette.text_secondary)
+                                        .child("代理地址"),
+                                )
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            h_flex()
+                                                .flex_shrink_0()
+                                                .p(px(2.5))
+                                                .rounded_lg()
+                                                .bg(palette.subtle_bg)
+                                                .border_1()
+                                                .border_color(palette.border)
+                                                .gap(px(2.))
+                                                .child(
+                                                    div()
+                                                        .id("pm-scheme-socks5")
+                                                        .px(px(8.))
+                                                        .py(px(4.))
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .bg(if is_socks5 {
+                                                            palette.card_solid_bg
+                                                        } else {
+                                                            Hsla::transparent_black()
+                                                        })
+                                                        .text_size(px(11.))
+                                                        .font_weight(if is_socks5 {
+                                                            FontWeight::SEMIBOLD
+                                                        } else {
+                                                            FontWeight::MEDIUM
+                                                        })
+                                                        .text_color(if is_socks5 {
+                                                            palette.text_primary
+                                                        } else {
+                                                            palette.text_muted
+                                                        })
+                                                        .on_click(move |_, _, cx| {
+                                                            let _ = this_scheme_socks.update(
+                                                                cx,
+                                                                |w, cx| {
+                                                                    if let Some(ref mut pm) =
+                                                                        w.proxy_modal
+                                                                    {
+                                                                        pm.scheme =
+                                                                            UpstreamScheme::Socks5;
+                                                                    }
+                                                                    cx.notify();
+                                                                },
+                                                            );
+                                                        })
+                                                        .child("SOCKS5"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("pm-scheme-http")
+                                                        .px(px(8.))
+                                                        .py(px(4.))
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .bg(if !is_socks5 {
+                                                            palette.card_solid_bg
+                                                        } else {
+                                                            Hsla::transparent_black()
+                                                        })
+                                                        .text_size(px(11.))
+                                                        .font_weight(if !is_socks5 {
+                                                            FontWeight::SEMIBOLD
+                                                        } else {
+                                                            FontWeight::MEDIUM
+                                                        })
+                                                        .text_color(if !is_socks5 {
+                                                            palette.text_primary
+                                                        } else {
+                                                            palette.text_muted
+                                                        })
+                                                        .on_click(move |_, _, cx| {
+                                                            let _ = this_scheme_http.update(
+                                                                cx,
+                                                                |w, cx| {
+                                                                    if let Some(ref mut pm) =
+                                                                        w.proxy_modal
+                                                                    {
+                                                                        pm.scheme =
+                                                                            UpstreamScheme::Http;
+                                                                    }
+                                                                    cx.notify();
+                                                                },
+                                                            );
+                                                        })
+                                                        .child("HTTP"),
+                                                ),
+                                        )
+                                        .child(div().flex_1().min_w_0().child(Input::new(&m.host)))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(palette.text_muted)
+                                                .child(":"),
+                                        )
+                                        .child(div().w(px(92.)).child(Input::new(&m.port))),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap(px(10.))
+                                .child(div().flex_1().child(field_row(
+                                    "用户名",
+                                    Input::new(&m.username),
+                                    palette,
+                                )))
+                                .child(div().flex_1().child(field_row(
+                                    "密码",
+                                    Input::new(&m.password),
+                                    palette,
+                                ))),
+                        ),
+                )
+            })
+            .child(
                 h_flex()
                     .w_full()
                     .gap(px(10.))
                     .child(div().flex_1().child(field_row(
-                        "内置托管端口 (10900-10999)",
+                        "节点名称",
+                        Input::new(&m.name),
+                        palette,
+                    )))
+                    .child(div().flex_1().child(field_row(
+                        "地区 / 性质备注",
+                        Input::new(&m.nature),
+                        palette,
+                    ))),
+            )
+            .child(if m.bridge_mode == BridgeMode::Managed {
+                h_flex()
+                    .w_full()
+                    .gap(px(10.))
+                    .child(div().w(px(140.)).child(field_row(
+                        "本地监听端口",
                         Input::new(&m.local_port),
                         palette,
                     )))
                     .child(div().flex_1().child(field_row(
-                        "关联外部 108XX 端口（可选）",
-                        Input::new(&m.external_port),
+                        "本机前置跳板 hop",
+                        Input::new(&m.local_hop),
                         palette,
                     )))
                     .into_any_element()
             } else {
-                field_row("本机已有代理端口 (如 7890 / 10808)", Input::new(&m.external_port), palette)
-                    .into_any_element()
+                field_row(
+                    "本机已有代理端口 (如 7890 / 10808)",
+                    Input::new(&m.external_port),
+                    palette,
+                )
+                .into_any_element()
             })
-            .when(m.bridge_mode == BridgeMode::Managed, |el| {
-                el.child(field_row("上游代理 URL", Input::new(&m.upstream_url), palette))
-                    .child(field_row("本机前置跳板 hop", Input::new(&m.local_hop), palette))
-            })
-            .child(field_row("地区 / 性质备注", Input::new(&m.nature), palette))
             .when(m.bridge_mode == BridgeMode::Managed, |el| {
                 el.child(
                     h_flex()
@@ -4764,6 +5148,305 @@ fn field_row(label: &'static str, input: impl IntoElement, palette: &Palette) ->
                 .child(label),
         )
         .child(input)
+}
+
+/// 轻量账号凭据导出弹窗（单号 & 批量共用，支持标准 JSON / 邮箱----RT / 仅 Refresh Token）。
+pub fn render_export_modal(
+    ws: &Workspace,
+    this: &Entity<Workspace>,
+    palette: &Palette,
+) -> AnyElement {
+    use crate::core::importer::{ExportCredentialFormat, format_accounts_credentials};
+
+    let Some(ref em) = ws.export_modal else {
+        return div().into_any_element();
+    };
+    let refs = ws.export_modal_accounts();
+    let count = refs.len();
+    let current_fmt = em.format;
+    let subtitle = if count == 1 {
+        ws.display_email(&em.title)
+    } else {
+        em.title.clone()
+    };
+    let privacy_masked = ws.is_privacy_masked();
+    let preview_res = format_accounts_credentials(&refs, current_fmt);
+
+    let this_bg = this.clone();
+    let this_close = this.clone();
+    let this_copy = this.clone();
+    let this_save = this.clone();
+
+    let format_pills = [
+        ("exp-fmt-json", ExportCredentialFormat::Json),
+        ("exp-fmt-delimited", ExportCredentialFormat::Delimited),
+        ("exp-fmt-rt", ExportCredentialFormat::RefreshTokenOnly),
+    ]
+    .into_iter()
+    .fold(
+        h_flex()
+            .p(px(3.))
+            .rounded_xl()
+            .bg(palette.subtle_bg)
+            .border_1()
+            .border_color(palette.border)
+            .gap(px(3.)),
+        |row, (id, fmt)| {
+            let active = current_fmt == fmt;
+            let this_pick = this.clone();
+            row.child(
+                div()
+                    .id(id)
+                    .flex_1()
+                    .py(px(5.5))
+                    .px(px(10.))
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .bg(if active {
+                        palette.card_solid_bg
+                    } else {
+                        Hsla::transparent_black()
+                    })
+                    .when(active, |el| el.shadow(palette.nav_active_shadow()))
+                    .text_center()
+                    .text_size(px(11.5))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if active {
+                        palette.text_primary
+                    } else {
+                        palette.text_muted
+                    })
+                    .on_click(move |_, _, cx| {
+                        let _ = this_pick.update(cx, |w, cx| {
+                            w.set_export_format(fmt, cx);
+                        });
+                    })
+                    .child(fmt.label()),
+            )
+        },
+    );
+
+    let preview_box: AnyElement = if privacy_masked {
+        h_flex()
+            .w_full()
+            .p(px(14.))
+            .gap(px(8.))
+            .rounded_xl()
+            .bg(palette.muted_surface_bg)
+            .border_1()
+            .border_color(palette.border)
+            .items_center()
+            .child(lucide_icon(CatalogIcon::Shield, 15., palette.text_muted))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(11.5))
+                    .text_color(palette.text_secondary)
+                    .child("隐私遮蔽已开启 · 已隐藏明文预览，点击下方按钮仍会复制或导出真实凭据"),
+            )
+            .into_any_element()
+    } else {
+        match preview_res {
+            Ok(ref text) => {
+                let total_lines = text.lines().count();
+                let preview_text = if total_lines > 14 {
+                    let head = text.lines().take(14).collect::<Vec<_>>().join("\n");
+                    format!("{head}\n…（共 {total_lines} 行，完整内容将直接复制或写入文件）")
+                } else {
+                    text.clone()
+                };
+                div()
+                    .id("export-preview-scroll")
+                    .w_full()
+                    .max_h(px(210.))
+                    .overflow_y_scroll()
+                    .p(px(10.))
+                    .rounded_xl()
+                    .bg(palette.muted_surface_bg)
+                    .border_1()
+                    .border_color(palette.border)
+                    .text_size(px(11.))
+                    .text_color(palette.text_secondary)
+                    .child(preview_text)
+                    .into_any_element()
+            }
+            Err(ref e) => div()
+                .w_full()
+                .p(px(12.))
+                .rounded_xl()
+                .bg(palette.err_tint)
+                .text_size(px(11.5))
+                .text_color(palette.status_err)
+                .child(e.to_string())
+                .into_any_element(),
+        }
+    };
+
+    let can_export = count > 0 && preview_res.is_ok();
+
+    modal_backdrop(
+        "export-modal-backdrop",
+        v_flex()
+            .id("export-modal-card")
+            .w(px(500.))
+            .p(px(20.))
+            .gap(px(14.))
+            .rounded_2xl()
+            .bg(palette.panel_bg)
+            .border_1()
+            .border_color(palette.border)
+            .shadow(palette.card_shadow(true))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .gap(px(2.))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(7.))
+                                    .child(lucide_icon(
+                                        CatalogIcon::Download,
+                                        15.,
+                                        palette.accent_indigo,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(px(15.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(palette.text_primary)
+                                            .child("导出账号凭据"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(palette.text_muted)
+                                    .truncate()
+                                    .child(subtitle),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("export-modal-close")
+                            .size(px(28.))
+                            .rounded_lg()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.subtle_bg))
+                            .on_click(move |_, _, cx| {
+                                let _ = this_close.update(cx, |w, cx| w.close_export_modal(cx));
+                            })
+                            .child(lucide_icon(CatalogIcon::X, 15., palette.text_muted)),
+                    ),
+            )
+            .child(format_pills)
+            .child(preview_box)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(palette.text_muted)
+                            .child("标准 JSON 兼容本工具、Antigravity Tools 与 Cockpit Tools 导入"),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                h_flex()
+                                    .id("btn-export-copy")
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .px(px(12.))
+                                    .py(px(7.))
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(palette.border_strong)
+                                    .bg(palette.card_solid_bg)
+                                    .cursor(if can_export {
+                                        CursorStyle::PointingHand
+                                    } else {
+                                        CursorStyle::Arrow
+                                    })
+                                    .opacity(if can_export { 1.0 } else { 0.45 })
+                                    .hover(|s| s.bg(palette.subtle_bg))
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text_primary)
+                                    .on_click(move |_, _, cx| {
+                                        if !can_export {
+                                            return;
+                                        }
+                                        let _ = this_copy.update(cx, |w, cx| {
+                                            w.copy_export_credentials(cx);
+                                        });
+                                    })
+                                    .child(lucide_icon(
+                                        CatalogIcon::Copy,
+                                        12.5,
+                                        palette.text_secondary,
+                                    ))
+                                    .child("复制"),
+                            )
+                            .child(
+                                h_flex()
+                                    .id("btn-export-save-file")
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .px(px(13.))
+                                    .py(px(7.))
+                                    .rounded_lg()
+                                    .bg(palette.primary_bg)
+                                    .shadow(palette.button_shadow())
+                                    .cursor(if can_export {
+                                        CursorStyle::PointingHand
+                                    } else {
+                                        CursorStyle::Arrow
+                                    })
+                                    .opacity(if can_export { 1.0 } else { 0.45 })
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.primary_fg)
+                                    .on_click(move |_, _, cx| {
+                                        if !can_export {
+                                            return;
+                                        }
+                                        let _ = this_save.update(cx, |w, cx| {
+                                            w.save_export_credentials_to_file(cx);
+                                        });
+                                    })
+                                    .child(lucide_icon(
+                                        CatalogIcon::Download,
+                                        12.5,
+                                        palette.primary_fg,
+                                    ))
+                                    .child("导出文件"),
+                            ),
+                    ),
+            ),
+        move |_, cx| {
+            let _ = this_bg.update(cx, |w, cx| w.close_export_modal(cx));
+        },
+    )
 }
 
 fn modal_backdrop(
